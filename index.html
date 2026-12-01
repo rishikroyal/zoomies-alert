@@ -1,0 +1,145 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#E4373F">
+  <title>Late order tracker | Zoomies</title>
+  <style>
+    :root { color-scheme: light; --red:#E4373F; --ink:#2B2D42; --muted:#777985; --line:#ececf0; --soft:#fff5f5; }
+    * { box-sizing:border-box; }
+    body { margin:0; background:#f7f7f9; color:var(--ink); font:16px/1.5 Arial, Helvetica, sans-serif; }
+    header { background:white; border-bottom:1px solid var(--line); }
+    .header-inner, main { width:min(100% - 40px, 960px); margin:auto; }
+    .header-inner { min-height:92px; display:flex; align-items:center; justify-content:space-between; gap:20px; }
+    .logo { display:block; width:min(220px, 55vw); height:auto; }
+    .team { color:var(--muted); font-size:14px; font-weight:700; }
+    main { padding:48px 0 72px; }
+    .eyebrow { margin:0 0 8px; color:var(--red); font-weight:700; font-size:12px; letter-spacing:.12em; text-transform:uppercase; }
+    h1 { margin:0; font-size:clamp(30px,5vw,42px); line-height:1.12; letter-spacing:-.04em; }
+    .intro { margin:12px 0 28px; color:var(--muted); }
+    .panel { background:white; border:1px solid var(--line); border-radius:16px; padding:24px; box-shadow:0 8px 30px #2b2d420a; }
+    .controls { display:flex; flex-wrap:wrap; align-items:end; gap:16px; }
+    label { display:block; margin-bottom:7px; font-size:13px; font-weight:700; }
+    input[type="date"], input[type="time"] { min-height:46px; padding:9px 12px; border:1px solid #d9d9e0; border-radius:9px; color:var(--ink); font:inherit; }
+    input:focus-visible, button:focus-visible { outline:3px solid #e4373f55; outline-offset:2px; }
+    button { min-height:46px; padding:0 20px; border:0; border-radius:9px; background:var(--red); color:white; font:700 15px Arial, sans-serif; cursor:pointer; }
+    button:hover { background:#c92d35; }
+    .hint { margin:13px 0 0; color:var(--muted); font-size:13px; }
+    .status { margin:24px 0 12px; font-size:15px; font-weight:700; }
+    .status.error { color:#a61e25; }
+    .orders { display:grid; gap:12px; }
+    .order { display:grid; grid-template-columns:minmax(0,1fr) auto; gap:8px 20px; padding:18px 20px; border:1px solid var(--line); border-left:4px solid var(--red); border-radius:12px; background:white; }
+    .order h2 { margin:0; font-size:17px; }
+    .order .restaurant { margin:2px 0 0; color:var(--muted); font-size:14px; }
+    .late { align-self:center; padding:6px 10px; border-radius:999px; background:var(--soft); color:#b3272e; font-size:12px; font-weight:700; white-space:nowrap; }
+    .details { grid-column:1/-1; display:flex; flex-wrap:wrap; gap:6px 22px; padding-top:10px; border-top:1px solid var(--line); color:#555765; font-size:13px; }
+    .empty { padding:26px; border:1px dashed #d4d4db; border-radius:12px; color:var(--muted); text-align:center; background:white; }
+    @media (max-width:560px) { .header-inner, main { width:min(100% - 28px, 960px); } main { padding-top:34px; } .panel { padding:18px; } .controls { align-items:stretch; } .controls > div { flex:1; } input[type="date"], input[type="time"], button { width:100%; } .order { padding:15px; } .late { grid-column:1/-1; justify-self:start; } }
+  </style>
+</head>
+<body>
+  <header><div class="header-inner">
+    <img class="logo" src="zoomies-logo.svg" alt="Zoomies — Hot food, fast">
+    <span class="team">Meera’s team</span>
+  </div></header>
+  <main>
+    <p class="eyebrow">Order operations · 16 October 2026</p>
+    <h1>Late order tracker</h1>
+    <p class="intro">See which orders were past their promise time and still undelivered.</p>
+    <section class="panel" aria-label="Choose a date and time and view late orders">
+      <form id="search-form" class="controls">
+        <div><label for="check-date">Check date</label><input id="check-date" type="date" value="2026-10-16" required></div>
+        <div><label for="check-time">Check time</label><input id="check-time" type="time" value="16:10" required></div>
+        <button type="submit">Check late orders</button>
+      </form>
+      <p class="hint">Times are shown in the same local time as the orders file.</p>
+    </section>
+    <p id="status" class="status" aria-live="polite"></p>
+    <section id="orders" class="orders" aria-label="Late orders"></section>
+  </main>
+  <script>
+    const statusEl = document.getElementById('status');
+    const ordersEl = document.getElementById('orders');
+    const dateInput = document.getElementById('check-date');
+    const timeInput = document.getElementById('check-time');
+    let orders = [];
+
+    function parseCSV(text) {
+      const rows = [];
+      let row = [], field = '', quoted = false;
+      for (let i = 0; i < text.length; i++) {
+        const ch = text[i];
+        if (quoted) {
+          if (ch === '"' && text[i + 1] === '"') { field += '"'; i++; }
+          else if (ch === '"') quoted = false;
+          else field += ch;
+        } else if (ch === '"') quoted = true;
+        else if (ch === ',') { row.push(field); field = ''; }
+        else if (ch === '\n') { row.push(field.replace(/\r$/, '')); rows.push(row); row = []; field = ''; }
+        else field += ch;
+      }
+      if (field || row.length) { row.push(field.replace(/\r$/, '')); rows.push(row); }
+      const headers = rows.shift().map(value => value.replace(/^\uFEFF/, '').trim());
+      return rows.filter(values => values.some(value => value.trim())).map(values =>
+        Object.fromEntries(headers.map((header, index) => [header, (values[index] || '').trim()]))
+      );
+    }
+
+    function showLateOrders() {
+      ordersEl.replaceChildren();
+      statusEl.classList.remove('error');
+      const selectedDate = dateInput.value;
+      const [hour, minute] = timeInput.value.split(':').map(Number);
+      if (!selectedDate || !timeInput.value || !Number.isFinite(hour) || !Number.isFinite(minute)) {
+        statusEl.textContent = 'Choose a valid date and time to check.';
+        statusEl.classList.add('error');
+        return;
+      }
+      const checkAt = `${selectedDate} ${timeInput.value}`;
+      const late = orders.filter(order => order.promised_by < checkAt && order.delivered_at > checkAt);
+      const displayDate = new Date(`${selectedDate}T00:00:00`).toLocaleDateString('en-GB', { day: 'numeric', month: 'long', year: 'numeric' });
+      statusEl.textContent = `${late.length} ${late.length === 1 ? 'order' : 'orders'} running late at ${timeInput.value} on ${displayDate}`;
+      if (!late.length) {
+        const empty = document.createElement('div');
+        empty.className = 'empty';
+        empty.textContent = 'No late, undelivered orders at this time.';
+        ordersEl.append(empty);
+        return;
+      }
+      late.forEach(order => {
+        const card = document.createElement('article');
+        card.className = 'order';
+        const title = document.createElement('div');
+        const id = document.createElement('h2'); id.textContent = order.order_id;
+        const restaurant = document.createElement('p'); restaurant.className = 'restaurant'; restaurant.textContent = order.restaurant;
+        title.append(id, restaurant);
+        const badge = document.createElement('span'); badge.className = 'late'; badge.textContent = `Late · promised ${order.promised_by.slice(11)}`;
+        const details = document.createElement('div'); details.className = 'details';
+        const promised = document.createElement('span'); promised.textContent = `Promised by ${order.promised_by.slice(11)}`;
+        const partner = document.createElement('span'); partner.textContent = `Delivery partner: ${order.delivery_partner}`;
+        details.append(promised, partner);
+        card.append(title, badge, details);
+        ordersEl.append(card);
+      });
+    }
+
+    document.getElementById('search-form').addEventListener('submit', event => {
+      event.preventDefault();
+      showLateOrders();
+    });
+
+    fetch('orders.csv')
+      .then(response => { if (!response.ok) throw new Error(`Could not load orders.csv (${response.status})`); return response.text(); })
+      .then(text => {
+        orders = parseCSV(text);
+        if (!orders.length || !orders[0].promised_by || !orders[0].delivered_at) throw new Error('orders.csv is missing required order columns.');
+        showLateOrders();
+      })
+      .catch(error => {
+        statusEl.textContent = `${error.message}. Keep index.html and orders.csv together on GitHub Pages.`;
+        statusEl.classList.add('error');
+      });
+  </script>
+</body>
+</html>
